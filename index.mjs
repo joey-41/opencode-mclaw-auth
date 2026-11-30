@@ -490,56 +490,73 @@ function errorText(message, fallback) {
   return typeof message === 'string' && message.trim() ? message.slice(0, 500) : fallback
 }
 
-function sseErrorObject(text) {
-  for (const line of text.split(/\r?\n/)) {
-    const match = line.match(/^data:\s*(.*)$/)
-    if (!match) continue
-    const data = match[1].trim()
-    if (!data || data === '[DONE]') continue
-    try {
-      const json = JSON.parse(data)
-      if (json?.error || json?.success === false ||
-        (json?.code !== undefined && String(json.code) !== '0000' && !json?.choices)) return json
-    } catch {}
+const TOKEN_STATUS_EXHAUSTED = /^(?:over|exhausted|exhaust|used_?up|insufficient|empty|none|no_?quota|out)$/i
+const CHAT_SCAN_BYTES = 65536
+const CHAT_SCAN_EVENTS = 16
+
+// 普通回答可以讨论额度耗尽，绝不能凭 choices 里的文案把成功回复改成错误。
+// 只相信上游 tokenStatus 或错误信封；错误信封中的文案用于区分额度与鉴权。
+function chatFailure(json) {
+  if (!json || typeof json !== 'object') return undefined
+  const tokenStatus = json.tokenStatus ?? json.token_status
+  if (typeof tokenStatus === 'string' && TOKEN_STATUS_EXHAUSTED.test(tokenStatus.trim())) {
+    const content = json.choices?.[0]?.delta?.content ?? json.choices?.[0]?.message?.content
+    return chatError(502, 'quota_exhausted', errorText(content, 'MClaw 额度已耗尽'))
+  }
+  if (json.error || json.success === false ||
+    (json.code !== undefined && String(json.code) !== '0000' && !json.choices)) {
+    const code = json.error?.code ?? json.code
+    const message = json.error?.message ?? json.message ?? json.msg
+    const exhausted = quotaExhausted(code) || quotaExhausted(message)
+    return chatError(exhausted ? 502 : String(code) === '01000002' ? 401 : 502,
+      exhausted ? 'quota_exhausted' : code,
+      errorText(message, exhausted ? 'MClaw 额度已耗尽' : 'MClaw 请求被拒绝'))
   }
   return undefined
 }
 
-// 额度耗尽时 MClaw 并不返回错误信封：它照常吐一个 chat.completion.chunk，
-// 只是带上 tokenStatus:"over" 且 delta.content 为「token已耗尽」、usage 为空。
-// 这类响应带 choices，sseErrorObject 认不出来，若不单独识别就会被当成正常回复。
-const TOKEN_STATUS_EXHAUSTED = /^(?:over|exhausted|exhaust|used_?up|insufficient|empty|none|no_?quota|out)$/i
-
-function sseQuotaExhausted(text) {
-  for (const line of text.split(/\r?\n/)) {
-    const match = line.match(/^data:\s*(.*)$/)
-    if (!match) continue
-    const data = match[1].trim()
-    if (!data || data === '[DONE]') continue
-    let json
-    try { json = JSON.parse(data) } catch { continue }
-    if (!json || typeof json !== 'object') continue
-    const status = json.tokenStatus ?? json.token_status
-    if (typeof status === 'string' && TOKEN_STATUS_EXHAUSTED.test(status.trim())) {
-      const content = json.choices?.[0]?.delta?.content ?? json.choices?.[0]?.message?.content
-      return typeof content === 'string' && content.trim() ? content.trim() : 'token已耗尽'
-    }
-    // 少数情况只给文案不给 tokenStatus，靠内容兜底（有 choices 时也算）。
-    const content = json.choices?.[0]?.delta?.content ?? json.choices?.[0]?.message?.content
-    if (typeof content === 'string' && content.trim() && content.length <= 200 &&
-      quotaExhausted(content) && !json.choices?.[0]?.delta?.tool_calls) return content.trim()
+function sseData(event) {
+  const data = []
+  for (const line of event.split(/\r\n|\r|\n/)) {
+    if (line === 'data') data.push('')
+    else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
   }
-  return undefined
+  return data.join('\n').trim()
+}
+
+// 角色声明、空 choices、心跳还不是回答，继续检查下一帧；一旦有正文、推理或
+// 工具增量就立即放行，此后不能改 HTTP 状态。所有读过的字节都会原样重放。
+function hasChatOutput(json) {
+  return json?.choices?.some((choice) => {
+    const delta = choice?.delta ?? choice?.message
+    return choice?.finish_reason != null || (delta && Object.entries(delta).some(
+      ([key, value]) => key !== 'role' && value != null && value !== '' &&
+        (!Array.isArray(value) || value.length > 0),
+    ))
+  })
 }
 
 async function normalizeChatResponse(response) {
   if (!response.ok) {
     const headers = new Headers(response.headers)
-    headers.delete('content-length')
-    headers.delete('content-encoding')
     headers.set('x-magpie-sign-in', response.status === 401 ? 'expired' : 'kept')
-    if (response.body) {
-      const text = await response.text()
+    if (!response.body || response.status === 401) {
+      return new Response(response.body, { status: response.status, headers })
+    }
+    // 错误体只检查有界前缀；非配额错误的字节、状态和响应头保持原样。
+    const reader = response.body.getReader()
+    const buffered = []
+    const decoder = new TextDecoder()
+    let text = '', bytes = 0, done = false
+    while (bytes < CHAT_SCAN_BYTES) {
+      const next = await reader.read()
+      if (next.done) { done = true; break }
+      buffered.push(next.value)
+      bytes += next.value.byteLength
+      text += decoder.decode(next.value, { stream: true })
+    }
+    if (done) {
+      text += decoder.decode()
       if (quotaExhausted(text)) {
         let message = text
         try {
@@ -548,9 +565,8 @@ async function normalizeChatResponse(response) {
         } catch {}
         return chatError(502, 'quota_exhausted', errorText(message, 'MClaw 额度已耗尽'))
       }
-      return new Response(text, { status: response.status, headers })
     }
-    return new Response(null, { status: response.status, headers })
+    return replayChatResponse(response, reader, buffered, headers)
   }
   if (!response.body) return chatError(502, 'empty_response', 'MClaw 返回空响应')
   const reader = response.body.getReader()
@@ -582,45 +598,61 @@ async function normalizeChatResponse(response) {
     prefix += decoder.decode()
     let json
     try { json = JSON.parse(prefix) } catch {}
-    if (json?.error || json?.success === false ||
-      (json?.code !== undefined && json?.code !== '0000' && !json?.choices)) {
-      const code = json.error?.code ?? json.code
-      const message = json.error?.message ?? json.message ?? json.msg
-      const exhausted = quotaExhausted(json) || quotaExhausted(message)
-      const status = exhausted ? 502 : String(code) === '01000002' ? 401 : 502
-      return chatError(status, exhausted ? 'quota_exhausted' : code,
-        errorText(message, exhausted ? 'MClaw 额度已耗尽' : 'MClaw 请求被拒绝'))
-    }
+    const failure = chatFailure(json)
+    if (failure) return failure
     if (json?.choices) return Response.json(json)
     return chatError(502, 'invalid_response', 'MClaw 未返回有效的对话响应')
   }
-  // HTTP 200 + SSE 也可能携带 JSON 错误事件；只在看到错误信封时多读一点。
-  const sseLooksLikeError = /"error"\s*:|"success"\s*:\s*false|"code"\s*:/.test(prefix)
-  if (prefix.trimStart().startsWith('data:') && (quotaExhausted(prefix) || sseLooksLikeError)) {
-    let scan = prefix
-    while (scan.length < 65536 && !scan.includes('\n\n') && !scan.includes('\r\n\r\n')) {
-      const next = await reader.read()
-      if (next.done) break
+  // SSE 事件不等于网络数据块。先等完整事件再判断，支持注释、event 字段、
+  // 多行 data、UTF-8 分块；最多检查 64 KiB / 16 个事件，超过就原样透传。
+  // 即使首块只有 "d"，也必须等到能区分 data: 前缀后再决定。
+  let scan = prefix, events = 0, ended = false
+  let isSse = /^text\/event-stream\b/i.test(response.headers.get('content-type') ?? '') ||
+    /^(?:data:|event:|id:|retry:|:)/.test(scan.trimStart())
+  while (bytes < CHAT_SCAN_BYTES && events < CHAT_SCAN_EVENTS) {
+    if (!isSse) {
+      const head = scan.trimStart()
+      if (!['data:', 'event:', 'id:', 'retry:', ':'].some((p) => p.startsWith(head))) break
+    }
+    const boundary = /\r?\n\r?\n|\r\r/.exec(scan)
+    if (boundary || ended) {
+      const event = boundary ? scan.slice(0, boundary.index) : scan
+      scan = boundary ? scan.slice(boundary.index + boundary[0].length) : ''
+      events++
+      const data = sseData(event)
+      if (data === '[DONE]') break
+      if (data) {
+        let json
+        try { json = JSON.parse(data) } catch { break }
+        const failure = chatFailure(json)
+        if (failure) {
+          await reader.cancel()
+          return failure
+        }
+        if (hasChatOutput(json)) break
+      }
+      if (ended && !scan) break
+      continue
+    }
+    const next = await reader.read()
+    if (next.done) {
+      scan += decoder.decode()
+      ended = true
+    } else {
       buffered.push(next.value)
+      bytes += next.value.byteLength
       scan += decoder.decode(next.value, { stream: true })
-    }
-    const sseError = sseErrorObject(scan)
-    if (sseError && quotaExhausted(sseError)) {
-      await reader.cancel()
-      const message = sseError.error?.message ?? sseError.message ?? sseError.msg
-      return chatError(502, 'quota_exhausted', errorText(message, 'MClaw 额度已耗尽'))
-    }
-    // 额度耗尽走的是「正常 chunk + tokenStatus:over」，没有错误信封，单独认。
-    const sseExhausted = sseQuotaExhausted(scan)
-    if (sseExhausted) {
-      await reader.cancel()
-      return chatError(502, 'quota_exhausted', errorText(sseExhausted, 'MClaw 额度已耗尽'))
+      isSse ||= /^(?:data:|event:|id:|retry:|:)/.test(scan.trimStart())
     }
   }
   // 把检查过的字节重放后正常透传流，保留工具调用增量。
   const headers = new Headers(response.headers)
   headers.delete('content-length')
   headers.delete('content-encoding')
+  return replayChatResponse(response, reader, buffered, headers)
+}
+
+function replayChatResponse(response, reader, buffered, headers) {
   return new Response(new ReadableStream({
     async pull(controller) {
       if (buffered.length) { controller.enqueue(buffered.shift()); return }
