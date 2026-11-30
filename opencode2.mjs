@@ -85,8 +85,10 @@ export function fieldsOf(prompts) {
     if (p.placeholder) f.placeholder = String(p.placeholder)
     if (p.type === "select" && Array.isArray(p.options))
       f.options = p.options.map((o) => ({ value: String(o.value), label: String(o.label ?? o.value), ...(o.hint ? { description: String(o.hint) } : {}) }))
-    // a prompt shown only when another answer says so can't be required
-    if (!p.condition) f.required = true
+    // a prompt shown only when another answer says so can't be required, and
+    // neither can one whose own validate() accepts an empty answer (the
+    // browser sign-in's optional API key)
+    if (!p.condition && p.required !== false) f.required = true
     out.push(f)
   }
   return out.length ? out : undefined
@@ -505,6 +507,14 @@ async function setupPlugin(ctx, fn, live) {
   // the account the list was last read for: a credential.updated that
   // leaves it as it was reads nothing again
   let readFor = null
+  // the last list each account's own read gave, by the account it was read
+  // for: a read that fails (a workspace config answering 503) keeps the
+  // list that same account last read rather than the bundled one, which
+  // brought back models its workspace hides (plugins#1642). Another
+  // account's list is never used, a read that gave an empty list is kept
+  // as empty, and the bundled list stands in only for an account whose
+  // list was never read.
+  const lists = new Map()
   const stateOf = async () => {
     const c = await ctx.integration.connection.active(authID).catch(() => undefined)
     const a = c ? await getAuth(authID) : undefined
@@ -521,7 +531,8 @@ async function setupPlugin(ctx, fn, live) {
         const s = source.get(authID)
         const connection = await ctx.integration.connection.active(authID).catch(() => undefined)
         const a = connection ? await getAuth(authID) : undefined
-        readFor = connKey(connection) + "\0" + (a ? fingerprint(a) : "")
+        const readingFor = connKey(connection) + "\0" + (a ? fingerprint(a) : "")
+        readFor = readingFor
         if (!a || listID !== authID || typeof hooks.provider?.models !== "function") {
           if (s.connection || s.models) {
             s.connection = undefined
@@ -542,7 +553,12 @@ async function setupPlugin(ctx, fn, live) {
           return
         }
         s.connection = connection
-        s.models = got && typeof got === "object" ? Object.entries(got).map(([k, m]) => modelOf(authID, s.prov, k, record(m))) : null
+        if (got && typeof got === "object") {
+          s.models = Object.entries(got).map(([k, m]) => modelOf(authID, s.prov, k, record(m)))
+          lists.delete(readingFor)
+          lists.set(readingFor, s.models)
+          if (lists.size > 32) lists.delete(lists.keys().next().value)
+        } else s.models = lists.get(readingFor) ?? null
         await ctx.provider.reload()
         await ctx.model?.reload?.()
       } finally {
@@ -573,7 +589,31 @@ async function setupPlugin(ctx, fn, live) {
         }
       } catch {}
     })()
-  void refresh()
+  // A plugin still reading its list in the background when the first read
+  // returned (agy-cli: `agy models` and a session probe take seconds, and
+  // the first read gets its static list) says so through
+  // provider.warming(): the list is read once more when that ends, once,
+  // and no later than a minute on.
+  const warmed = async () => {
+    let w
+    try {
+      w = typeof hooks.provider?.warming === "function" ? hooks.provider.warming() : null
+    } catch {
+      return
+    }
+    if (!w || typeof w.then !== "function") return
+    let timer
+    await Promise.race([
+      Promise.resolve(w).catch(() => {}),
+      new Promise((r) => {
+        timer = setTimeout(r, 60_000)
+        timer.unref?.()
+      }),
+    ])
+    clearTimeout(timer)
+    if (live.on) await refresh()
+  }
+  void refresh().then(warmed, () => {})
 }
 
 export async function setup(ctx, mod = v1) {
