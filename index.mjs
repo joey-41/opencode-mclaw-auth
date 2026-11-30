@@ -490,7 +490,7 @@ function errorText(message, fallback) {
   return typeof message === 'string' && message.trim() ? message.slice(0, 500) : fallback
 }
 
-const TOKEN_STATUS_EXHAUSTED = /^(?:over|exhausted|exhaust|used_?up|insufficient|empty|none|no_?quota|out)$/i
+const TOKEN_STATUS_EXHAUSTED = /^(?:over|exhausted|exhaust|used_?up|insufficient|no_?quota)$/i
 const CHAT_SCAN_BYTES = 65536
 const CHAT_SCAN_EVENTS = 16
 
@@ -527,7 +527,7 @@ function sseData(event) {
 // 角色声明、空 choices、心跳还不是回答，继续检查下一帧；一旦有正文、推理或
 // 工具增量就立即放行，此后不能改 HTTP 状态。所有读过的字节都会原样重放。
 function hasChatOutput(json) {
-  return json?.choices?.some((choice) => {
+  return Array.isArray(json?.choices) && json.choices.some((choice) => {
     const delta = choice?.delta ?? choice?.message
     return choice?.finish_reason != null || (delta && Object.entries(delta).some(
       ([key, value]) => key !== 'role' && value != null && value !== '' &&
@@ -606,10 +606,17 @@ async function normalizeChatResponse(response) {
   // SSE 事件不等于网络数据块。先等完整事件再判断，支持注释、event 字段、
   // 多行 data、UTF-8 分块；最多检查 64 KiB / 16 个事件，超过就原样透传。
   // 即使首块只有 "d"，也必须等到能区分 data: 前缀后再决定。
-  let scan = prefix, events = 0, ended = false
+  const scanDecoder = new TextDecoder()
+  let scan = '', scanBytes = 0, events = 0, ended = false
+  const inspect = (value) => {
+    const part = value.subarray(0, CHAT_SCAN_BYTES - scanBytes)
+    scanBytes += part.byteLength
+    scan += scanDecoder.decode(part, { stream: true })
+  }
+  for (const value of buffered) inspect(value)
   let isSse = /^text\/event-stream\b/i.test(response.headers.get('content-type') ?? '') ||
     /^(?:data:|event:|id:|retry:|:)/.test(scan.trimStart())
-  while (bytes < CHAT_SCAN_BYTES && events < CHAT_SCAN_EVENTS) {
+  while (events < CHAT_SCAN_EVENTS) {
     if (!isSse) {
       const head = scan.trimStart()
       if (!['data:', 'event:', 'id:', 'retry:', ':'].some((p) => p.startsWith(head))) break
@@ -634,14 +641,14 @@ async function normalizeChatResponse(response) {
       if (ended && !scan) break
       continue
     }
+    if (scanBytes >= CHAT_SCAN_BYTES) break
     const next = await reader.read()
     if (next.done) {
-      scan += decoder.decode()
+      scan += scanDecoder.decode()
       ended = true
     } else {
       buffered.push(next.value)
-      bytes += next.value.byteLength
-      scan += decoder.decode(next.value, { stream: true })
+      inspect(next.value)
       isSse ||= /^(?:data:|event:|id:|retry:|:)/.test(scan.trimStart())
     }
   }

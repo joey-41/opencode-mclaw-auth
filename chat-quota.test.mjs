@@ -266,3 +266,10 @@ test('错误体预读有字节上限，超长错误保持原始状态与内容',
   expect(res.status).toBe(503)
   expect(await res.text()).toBe(text)
 })
+
+
+test('首个网络块大于预读上限时仍检查上限内的完整额度事件', async () => {
+  const res = await normalizeChatResponse(streamResponse([frame(exhaustedChunk) + ':'.repeat(70000)]))
+  expect(res.status).toBe(502)
+  expect((await res.json()).error.code).toBe('quota_exhausted')
+})
