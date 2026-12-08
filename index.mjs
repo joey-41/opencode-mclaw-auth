@@ -756,9 +756,8 @@ async function accountModels(provider, { auth } = {}) {
       id,
       name: names.get(id) || am.name || base.name || id,
       api: { id, url: `${activeBase}/v1`, npm: '@ai-sdk/openai-compatible' },
-      // 静态目录已按上游实测墙给出 context（Qwen 983616 / DeepSeek 1.0–1.05M / GLM 1M /
-      // Seed 256K）；账号返回的模型若目录里没有，兜底 983616（上游最小墙量级）。
-      limit: { context: 983616, output: 32000, ...base.limit },
+      // 宿主传进来的目录可能没有此模型或缺少 limit，先补插件静态值。
+      limit: { context: 200000, output: 32000, ...MODELS[id]?.limit, ...base.limit },
       tool_call: true,
       ...(id.includes('max') || id.includes('glm') || id.includes('deepseek') || id.includes('qwen37')
         ? { reasoning: true } : {}),
