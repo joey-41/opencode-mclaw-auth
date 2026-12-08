@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.7 — 2026-12-08
+
+- 同步 [Magpie #2125](https://github.com/magpie-community/plugins/pull/2125)：保留已知模型的独立上下文配置，静态目录补齐 GLM-5.2。
+- 未知模型默认 200K 上下文 / 32K 输出；宿主显式配置优先。
+- 新增模型窗口与兜底的回归测试。
+
 ## 0.5.6 — 2026-11-30
 
 - 将 HTTP 200 的额度耗尽响应（`tokenStatus: over` / `token_status`，或明确错误信封）转换成 `502 quota_exhausted`，保留登录态，让宿主可以进行故障切换。普通回答讨论额度或余额不足时原样透传，不再凭回答关键词误判。
