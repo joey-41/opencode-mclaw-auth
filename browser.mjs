@@ -402,6 +402,43 @@ export async function harvestYunAuth(browser) {
   }
 }
 
+/** 把收割到的 authorization 会话 Cookie 写成持久 Cookie。
+ *  站点只在交互登录时下发它，且可能是 session cookie；不写回 profile 的话，
+ *  登录浏览器一关它就消失，下一次 headless 续期必然「没有移动云登录态」
+ *  （2026-11-09 实测会话 Cookie；2026-12-09 站点改为下发 30 天持久 Cookie，
+ *  本函数保留作为行为回退的保险）。默认给 30 天（pc 票寿命）；
+ *  Cookie 自己带了 expires 就按自己的来。 */
+export async function persistYunAuth(browser, page, fallbackMs = 30 * 24 * 60 * 60 * 1000) {
+  const { cookies = [] } = await browser.connection.send('Storage.getCookies').catch(() => ({}))
+  const pick = cookies.find((c) => c?.name === 'authorization' && /(^|\.)yun\.139\.com$/i.test(String(c?.domain ?? '')) && c?.value)
+  if (!pick) return false
+  const expiresMs = Number.isFinite(pick.expires) && pick.expires > 0 ? pick.expires * 1000 : Date.now() + fallbackMs
+  const cookie = {
+    name: pick.name,
+    value: pick.value,
+    domain: pick.domain,
+    path: pick.path || '/',
+    expires: Math.floor(expiresMs / 1000),
+    httpOnly: Boolean(pick.httpOnly),
+    secure: Boolean(pick.secure),
+  }
+  if (pick.sameSite) cookie.sameSite = pick.sameSite
+  if (pick.priority) cookie.priority = pick.priority
+  try {
+    await page.send('Network.enable').catch(() => {})
+    const result = await page.send('Network.setCookie', cookie)
+    if (result?.success !== false) return true
+  } catch {
+    // 页面会话不可用时退回 browser 级的 Storage.setCookies。
+  }
+  try {
+    await browser.connection.send('Storage.setCookies', { cookies: [cookie] })
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** 浏览器登录全流程：有头 Chrome（新登录用全新 profile，绝不带旧票）→ 用户
  *  在窗口里完成移动云登录 → 收割 authorization Cookie。
  *  返回 { promise, abort }：promise resolve { cookie, profilePath, release,
@@ -435,6 +472,9 @@ export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshS
         const cookie = await harvestYunAuth(browser).catch(() => undefined)
         if (cookie?.value) {
           resolved = true // 目录归账号所有（metadata.profile），abort 不许删
+          // 登录窗口里把 authorization 写成持久 Cookie，否则 Chrome 一关它就没了，
+          // 30 天后连「旧票换新票」的机会都没有。
+          await persistYunAuth(browser, page).catch(() => false)
           return { cookie, profilePath: used, release, close: () => browser.close() }
         }
         if (Date.now() >= deadline) throw timeoutError(`登录超时（${Math.round(deadlineMs / 60000)} 分钟内没有检测到移动云登录）`)
@@ -475,6 +515,8 @@ export async function browserRefreshHarvest({ profilePath, settleMs = 12_000, ti
       if (browser.connection.closed) break
     }
     if (!cookie?.value) throw new Error('profile 里没有移动云登录态（请先完成浏览器登录）')
+    // 续期拿到的票也持久化，避免下一次又只剩会话 Cookie。
+    await persistYunAuth(browser, page).catch(() => false)
     return { cookie, profilePath: used }
   } finally {
     await browser.close().catch(() => {})
