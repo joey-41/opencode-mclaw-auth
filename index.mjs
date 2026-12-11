@@ -68,7 +68,7 @@
  *   profile 目录的根，每个账号是它下面的一个子目录）
  *   测试缝：options.signinPrerequisites（预检函数）、options.browserCandidates
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import * as browserDefault from './browser.mjs'
 
 const PROVIDER = 'mclaw'
@@ -208,7 +208,7 @@ async function readJson(response, label) {
 }
 
 /** MClaw 实例（openclawId）自动发现 + 账号实际模型清单。
- *  agent/list 免 userId：agentList 里 agentType=mclaw 的 agentId 即 openclawId。 */
+ *  agent/list 免 userId：优先使用 MClaw 实例，部分账号只有灵犀实例。 */
 async function fetchAgentList(appAuth) {
   let response
   try {
@@ -232,9 +232,9 @@ async function fetchAgentList(appAuth) {
   }
   const agent = agents.find((a) => a?.agentType === 'mclaw') ??
     agents.find((a) => /claw/i.test(`${a?.agentType ?? ''}${a?.applicationName ?? ''}`)) ??
-    // 部分账号（2026-12-09 实测）只剩「灵犀/快速对话」实例，agentType 不再是 mclaw，
-    // 但 modelList 仍是同一套 MClaw 模型目录，agentId 仍是可用的 openclawId。
-    agents.find((a) => a?.agentType === 'lingxi' || /灵犀|快速对话/.test(`${a?.applicationName ?? ''}`))
+    // 部分账号只返回灵犀 / 快速对话，其 modelList 仍可用于账号目录。
+    agents.find((a) => a?.agentId && a.agentType === 'lingxi') ??
+    agents.find((a) => a?.agentId && /灵犀|快速对话/.test(a.applicationName ?? ''))
   if (!agent?.agentId) throw new Error('agent 列表里没有 MClaw 实例')
   return {
     agentId: String(agent.agentId),
@@ -691,7 +691,7 @@ function visionByCode(code) {
   return code.startsWith('vlm_') || code.includes('vision') || code.includes('qwen35')
 }
 
-// MClaw 实例 id 的进程内缓存（agent/list 免 userId，可随时重发现）
+// 缓存上一次发现的实例 ID，仅供同一凭证的请求回退。
 let openclawIdCache
 // 插件装载时的 llm 基址（accountModels 在模块层，读不到插件闭包的 options）
 let activeBase = DEFAULT_BASE
@@ -715,15 +715,16 @@ async function llmKeyAndRates(appAuth) {
 async function accountModels(provider, { auth } = {}) {
   const appAuth = appAuthOf(auth)
   if (!appAuth) return provider.models
+  const authFingerprint = createHash('sha256').update(appAuth).digest('hex')
   let agentList
   try {
     agentList = await fetchAgentList(appAuth)
-    openclawIdCache = agentList.agentId
+    openclawIdCache = { authFingerprint, agentId: agentList.agentId }
   } catch (error) {
     if (error.signIn === 'expired') throw error
-    // agent/list 不可用时不能直接丢掉实时倍率：apikey/get 不依赖 openclawId。
-    // openclawId 只用于 config/get 兜底，这里保留缓存值（可能为空）。
-    agentList = { agentId: openclawIdCache ?? '', models: [] }
+    // apikey/get 不需要实例 ID。仅在 config/get 兜底时才使用同凭证的缓存。
+    const cachedId = openclawIdCache?.authFingerprint === authFingerprint ? openclawIdCache.agentId : undefined
+    agentList = { agentId: cachedId, models: [] }
   }
   let rates = new Map()
   let names = new Map()
@@ -736,6 +737,7 @@ async function accountModels(provider, { auth } = {}) {
     }
   } catch (error) {
     if (error.signIn === 'expired') throw error
+    if (!agentList.agentId) return provider.models
     // 兜底 config/get（App 渠道票专用）；再失败就只剩 agent 列表（无倍率）
     try {
       const catalogue = await fetchModelCatalogue(appAuth, agentList.agentId)
