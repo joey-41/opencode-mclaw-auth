@@ -231,7 +231,10 @@ async function fetchAgentList(appAuth) {
     throw new Error(`MClaw agent 列表查询失败（code ${code}：${json?.message ?? '未知错误'}）`)
   }
   const agent = agents.find((a) => a?.agentType === 'mclaw') ??
-    agents.find((a) => /claw/i.test(`${a?.agentType ?? ''}${a?.applicationName ?? ''}`))
+    agents.find((a) => /claw/i.test(`${a?.agentType ?? ''}${a?.applicationName ?? ''}`)) ??
+    // 部分账号（2026-12-09 实测）只剩「灵犀/快速对话」实例，agentType 不再是 mclaw，
+    // 但 modelList 仍是同一套 MClaw 模型目录，agentId 仍是可用的 openclawId。
+    agents.find((a) => a?.agentType === 'lingxi' || /灵犀|快速对话/.test(`${a?.applicationName ?? ''}`))
   if (!agent?.agentId) throw new Error('agent 列表里没有 MClaw 实例')
   return {
     agentId: String(agent.agentId),
@@ -718,8 +721,9 @@ async function accountModels(provider, { auth } = {}) {
     openclawIdCache = agentList.agentId
   } catch (error) {
     if (error.signIn === 'expired') throw error
-    if (!openclawIdCache) return provider.models // 连实例 id 都拿不到时保留静态目录
-    agentList = { agentId: openclawIdCache, models: [] }
+    // agent/list 不可用时不能直接丢掉实时倍率：apikey/get 不依赖 openclawId。
+    // openclawId 只用于 config/get 兜底，这里保留缓存值（可能为空）。
+    agentList = { agentId: openclawIdCache ?? '', models: [] }
   }
   let rates = new Map()
   let names = new Map()
