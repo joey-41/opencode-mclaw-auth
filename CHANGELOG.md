@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.8 — 2026-12-11
+
+- 支持仅有灵犀／快速对话实例的账号。`agent/list` 失败时仍通过 `apikey/get` 获取模型和实时倍率；两个接口都失败且没有当前凭证对应的实例 ID 时，直接回退静态目录。
+
 ## 0.5.7 — 2026-12-08
 
 - 同步 [Magpie #2125](https://github.com/magpie-community/plugins/pull/2125)：保留已知模型的独立上下文配置，静态目录补齐 GLM-5.2。
