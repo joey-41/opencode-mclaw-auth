@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.16 — 2026-12-16（源仓回补）
+
+- 对齐社区 0.5.16 发布包。可选的远端 Chromium 登录与续期不再要求插件所在主机有 GUI；每个账号使用独立上下文。Chromium 重启后，只有核对完整手机号和通过上游票据校验，才会写回新的上下文；并发续期共用一次恢复。未设置 `MCLAW_BROWSER_CDP` 时继续走本机浏览器。[Magpie #2553](https://github.com/magpie-community/plugins/pull/2553)，感谢 @IceCodeNew。
+- 移植独立发布所需的 runtime 和回归测试，不依赖社区仓目录。不改灵犀目录、模型窗口、计费或额度处理。
+
+## 社区 0.5.9–0.5.15（随源仓 0.5.16 一并回补）
+
+- **0.5.15**：已采集 Cookie 后取消或取 key 失败，也会清理尚未接收的临时 profile；已接收或调用方指定的 profile 不删。[Magpie #2527](https://github.com/magpie-community/plugins/pull/2527)，@IceCodeNew。
+- **0.5.14**：共享 runtime 改善部分 macOS / Linux Chromium 退出时 Cookie 尚未落盘的问题，默认 pipe 路径依然使用浏览器关闭命令。[Magpie #2526](https://github.com/magpie-community/plugins/pull/2526)，@IceCodeNew。
+- **0.5.13**：统一 Cookie 读取和页面导航接口。[Magpie #2514](https://github.com/magpie-community/plugins/pull/2514)，@IceCodeNew。
+- **0.5.12**：浏览器错误提示和登录说明补充 Brave 与选择框。[Magpie #2502](https://github.com/magpie-community/plugins/pull/2502)，@takomitkm。
+- **0.5.11**（含未单独发布的 0.5.10）：恢复 Windows Edge 兼容选项；多浏览器可选择，显式选择随账号保存，续期不会静默换浏览器；OpenCode 2.x 初始化不做同步注册表探测。[Magpie #2488](https://github.com/magpie-community/plugins/pull/2488)，@takomitkm。
+- **0.5.9**：抽出共享 Chromium runtime，支持 Windows 默认浏览器、Chrome++ 便携版和崩溃后回收锁。[Magpie #2462](https://github.com/magpie-community/plugins/pull/2462)，@IceCodeNew。
+
 ## 0.5.8 — 2026-12-11
 
 - 支持仅有灵犀／快速对话实例的账号。`agent/list` 失败时仍通过 `apikey/get` 获取模型和实时倍率；两个接口都失败且没有当前凭证对应的实例 ID 时，直接回退静态目录。
