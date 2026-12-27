@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.20 — 2026-12-27（源仓回补）
+
+- **0.5.17**：Windows 浏览器调试端口文件暂时不可读或被占用时等待重试（[社区提交](https://github.com/magpie-community/plugins/commit/f53bd8dfa5e7cb88cc8ec53dbcf5d296fab77faf)）。
+- **0.5.18**：同一账号的设备标识在票据更新、进程重启后稳定；不同账号独立。采用社区基于手机号的确定性标识，不是匿名化；尚未验证真实上游接受情况（[社区提交](https://github.com/magpie-community/plugins/commit/db4695ea9817ba3d3e352cd878731312df46078e)）。
+- **0.5.19**：OpenCode 2.x 转发 Request 时保留 HTTP 方法及取消信号，并正确处理显式 body 覆盖（[Magpie #2865](https://github.com/magpie-community/plugins/pull/2865)）。
+- **0.5.20**：识别 Thorium 浏览器；macOS 浏览器已经退出但未被回收时等待退出，不再因 EPERM 误判关闭失败，避免遗留 profile 锁（[社区提交](https://github.com/magpie-community/plugins/commit/3309c0004b5c68f1ec31e0f8ba5cb7272b941f9e)、[关闭修复](https://github.com/magpie-community/plugins/commit/2b07c85b6e6a0c97f5f467c0523cfe0c3ea3bb91)）。
+- 保留源仓的远端 CDP 取消检查，不变更模型目录、额度或计费。
+
 ## 0.5.16 — 2026-12-16（源仓回补）
 
 - 对齐社区 0.5.16 发布包。可选的远端 Chromium 登录与续期不再要求插件所在主机有 GUI；每个账号使用独立上下文。Chromium 重启后，只有核对完整手机号和通过上游票据校验，才会写回新的上下文；并发续期共用一次恢复。未设置 `MCLAW_BROWSER_CDP` 时继续走本机浏览器。[Magpie #2553](https://github.com/magpie-community/plugins/pull/2553)，感谢 @IceCodeNew。
