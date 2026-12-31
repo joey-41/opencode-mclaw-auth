@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.22 — 2026-12-31（源仓回补）
+
+- **0.5.21**：OpenCode 2.x 通过 `model.request` 转发插件的 `chat.headers`，在 SDK 调用前合并请求头并去除大小写重复（[Magpie #3097](https://github.com/magpie-community/plugins/pull/3097)，感谢 @jeromewir）。
+- **0.5.22**：OpenCode 2.x 将推理 variant 设置传到 SDK 实际读取的 providerOptions 键（[Magpie #3072](https://github.com/magpie-community/plugins/pull/3072)，感谢 @jeromewir）；添加离线回归测试，未验证真实账户。
+- 保留源仓的 MClaw 登录、设备标识、模型目录与计费行为；不新增缓存计费。
+
 ## 0.5.20 — 2026-12-27（源仓回补）
 
 - **0.5.17**：Windows 浏览器调试端口文件暂时不可读或被占用时等待重试（[社区提交](https://github.com/magpie-community/plugins/commit/f53bd8dfa5e7cb88cc8ec53dbcf5d296fab77faf)）。
